@@ -19,6 +19,8 @@ if exist "%WB_PACKAGES%" set "PYTHONPATH=%WB_PACKAGES%;%PYTHONPATH%"
 if /i "%~1"=="tarch" goto delivery
 if /i "%~1"=="inspect-dwg" goto delivery
 if /i "%~1"=="prepare-image" goto image
+if /i "%~1"=="compare-reference" goto compare
+if /i "%~1"=="deliver" goto bundle
 "%WB_PYTHON%" %WB_PY_ARGS% "%~dp0render.py" %*
 exit /b %ERRORLEVEL%
 
@@ -29,6 +31,15 @@ exit /b %ERRORLEVEL%
 :image
 shift /1
 "%WB_PYTHON%" %WB_PY_ARGS% "%~dp0prepare_image.py" %1 %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %ERRORLEVEL%
+
+:compare
+rem SHIFT does not change %%*. Pass the subcommand through to a launcher-free mode.
+"%WB_PYTHON%" %WB_PY_ARGS% "%~dp0compare_reference.py" %*
+exit /b %ERRORLEVEL%
+
+:bundle
+"%WB_PYTHON%" %WB_PY_ARGS% "%~dp0deliver.py" %*
 exit /b %ERRORLEVEL%
 
 :install

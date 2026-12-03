@@ -20,6 +20,7 @@ LAYERS = {
     "ceiling": ("A-CEILING", (85, 108, 127), 18),
     "wall": ("A-WALL", (35, 40, 44), 35),
     "poche": ("A-WALL-FILL", (83, 89, 93), 18),
+    "glass_review": ("A-GLAZING-REVIEW", (162, 88, 31), 25),
     "glass": ("A-GLAZING", (52, 102, 115), 25),
     "door": ("A-DOOR", (122, 83, 46), 25),
     "review": ("A-DOOR-REVIEW", (169, 79, 38), 25),
@@ -34,7 +35,7 @@ LAYERS = {
 }
 EXHIBIT = {"display-case", "pedestal", "bench"}
 CABINET = {"cabinet", "laundry"}
-FIXTURE = {"sink", "toilet", "shower", "tub", "stove"}
+FIXTURE = {"sink", "sink-single", "toilet", "shower", "shower-open", "tub", "stove"}
 SYMBOLS = CABINET | FIXTURE | EXHIBIT | {
     "bed", "sofa", "armchair", "dining-round", "table", "chair", "plant"
 }
@@ -73,7 +74,7 @@ def centered(layout, text, xy, height, layer="label"):
     entity.set_placement(xy, align=TextEntityAlignment.MIDDLE_CENTER)
 
 
-def add_symbol(block, kind, w, h):
+def add_symbol(block, kind, w, h, module_breaks=None):
     """Build symbols with internal outlines in block-local CAD coordinates."""
     def line(a, b):
         block.add_line((a[0]*w, -a[1]*h), (b[0]*w, -b[1]*h))
@@ -124,6 +125,15 @@ def add_symbol(block, kind, w, h):
         oval(.5,.5,.48,.48)
         oval(.5,.5,.38,.40)
         oval(.5,.21,.045,.055)
+    elif kind == "sink-single":
+        rounded(0,0,1,1,.06)
+        oval(.55,.51,.04,.06)
+        line((.03,.5),(.24,.5))
+        oval(.03,.5,.03,.06)
+    elif kind == "shower-open":
+        rect(.35,.11,.65,.27)
+        line((.5,0),(.5,.19))
+        oval(.5,.46,.03,.02)
     else:
         if kind in {"sofa", "armchair", "chair", "bed", "table"}:
             rounded(0,0,1,1,.10 if kind in {"sofa", "armchair", "chair"} else .04)
@@ -145,9 +155,11 @@ def add_symbol(block, kind, w, h):
         elif kind == "table":
             rect(.07,.08,.93,.92)
         elif kind == "cabinet":
-            count = max(1, min(18, round(w / max(h*0.8, 1))))
-            for i in range(count):
-                xa, xb = i/count, (i+1)/count
+            if module_breaks is None:
+                count = max(1, min(18, round(w / max(h*0.8, 1))))
+                module_breaks = [index/count for index in range(1,count)]
+            stops = (0, *module_breaks, 1)
+            for i, (xa, xb) in enumerate(zip(stops, stops[1:])):
                 if i:
                     line((xa,0),(xa,1))
                 line((xa,0),(xb,1))
@@ -193,11 +205,11 @@ class Plan:
         self.doc.header["$MEASUREMENT"] = int(bool(scale))
         self.model = self.doc.modelspace()
         self.blocks = {}
+        self.dimension_witnesses = set()
         for name, rgb, width in LAYERS.values():
             layer = self.doc.layers.new(name, dxfattribs={"lineweight": width})
             layer.rgb = rgb
-        font = Path(r"C:\Windows\Fonts\msyh.ttc")
-        self.doc.styles.new("PLAN-CJK", dxfattribs={"font": str(font) if font.is_file() else "sans-serif"})
+        self.doc.styles.new("PLAN-CJK", dxfattribs={"font": "simhei.ttf"})
         self.doc.dimstyles.new("PLAN-DIM", dxfattribs={
             "dimtxt": self.factor*7, "dimasz": self.factor*3, "dimexe": self.factor*4,
             "dimexo": self.factor*2, "dimgap": self.factor*2, "dimdec": 0, "dimtad": 1,
@@ -242,7 +254,8 @@ class Plan:
                 self.path(vertices, "wall", True)
         return union
 
-    def draw_window(self, window):
+    def draw_window(self, window, review=False):
+        layer = "glass_review" if review else "glass"
         a, b = point(window["a"]), point(window["b"])
         length = distance(a, b)
         width = window["width"]
@@ -252,12 +265,12 @@ class Plan:
         unit = ((b[0]-a[0])/length, (b[1]-a[1])/length)
         normal = (-unit[1], unit[0])
         depth = width/2
-        self.path([offset(a,normal,-depth),offset(b,normal,-depth),offset(b,normal,depth),offset(a,normal,depth)],"glass", True)
+        self.path([offset(a,normal,-depth),offset(b,normal,-depth),offset(b,normal,depth),offset(a,normal,depth)],layer, True)
         for factor in (-.2,.2):
-            self.line(offset(a,normal,width*factor),offset(b,normal,width*factor),"glass")
+            self.line(offset(a,normal,width*factor),offset(b,normal,width*factor),layer)
         for i in range(1,panels):
             center = offset(a,unit,length*i/panels)
-            self.line(offset(center,normal,-depth),offset(center,normal,depth),"glass")
+            self.line(offset(center,normal,-depth),offset(center,normal,depth),layer)
 
     def draw_door(self, door):
         for leaf in door_leaves(door):
@@ -295,11 +308,19 @@ class Plan:
             raise ValueError(f"Unsupported symbol: {kind}")
         corner,width,height,rotation = oriented_item(item)
         w,h = width*self.factor,height*self.factor
-        key = (kind,round(w,4),round(h,4))
+        module_breaks = None
+        if "module_breaks" in item:
+            values = item["module_breaks"]
+            if kind != "cabinet" or not isinstance(values,list) or any(
+                not isinstance(value,(int,float)) or isinstance(value,bool) or not 0<value<1 for value in values
+            ) or sorted(set(values)) != values:
+                raise ValueError("Cabinet module_breaks must be distinct ascending fractions between 0 and 1.")
+            module_breaks = tuple(values)
+        key = (kind,round(w,4),round(h,4),module_breaks)
         if key not in self.blocks:
             name = f"{kind.upper()}-{len(self.blocks)+1:03}"
             self.blocks[key] = name
-            add_symbol(self.doc.blocks.new(name),kind,w,h)
+            add_symbol(self.doc.blocks.new(name),kind,w,h,module_breaks)
         layer = "exhibit" if kind in EXHIBIT else "cabinet" if kind in CABINET else "fixture" if kind in FIXTURE else "furniture"
         self.model.add_blockref(self.blocks[key], self.xy(corner), dxfattribs={**attrib(layer), "rotation": -rotation})
 
@@ -316,6 +337,14 @@ class Plan:
             if not isfinite(radius) or radius <= 0:
                 raise ValueError("A circle's radius must be positive.")
             self.model.add_circle(self.xy(detail["center"]),radius*self.factor,dxfattribs=attrib(layer))
+        elif kind == "ellipse":
+            center = self.xy(detail["center"])
+            tip = self.xy(detail["major_tip"])
+            major = (tip[0]-center[0], tip[1]-center[1])
+            ratio = detail["ratio"]
+            if major == (0,0) or not isfinite(ratio) or not 0<ratio<=1:
+                raise ValueError("Ellipse requires a nonzero major axis and a ratio in (0, 1].")
+            self.model.add_ellipse(center,major_axis=major,ratio=ratio,dxfattribs=attrib(layer))
         elif kind == "spline":
             points = [self.xy(p) for p in detail["points"]]
             if len(points) < 4 or len(set(points)) != len(points):
@@ -352,8 +381,28 @@ class Plan:
         text = dimension.get("text")
         if not text:
             text = "约" + str(round(abs(a[axis=="y"]-b[axis=="y"]))) if self.doc.units else "约 <> 图像单位"
+        layer = "dim" if dimension.get("text") else "estimated"
+        witnesses = dimension.get("witnesses")
+        override = {}
+        if witnesses is not None:
+            if len(witnesses) != 2:
+                raise ValueError("Dimension witnesses must have one entry at each end.")
+            override = {"dimse1": 1, "dimse2": 1}
+            for witness, measured in zip(witnesses, (a, b)):
+                if witness is None:
+                    continue
+                p1, p2 = (self.xy(pos) for pos in witness)
+                index = int(axis == "y")
+                if p1 == p2 or any(abs(p[index] - measured[index]) > 1e-8 for p in (p1, p2)):
+                    raise ValueError("Each witness must be perpendicular and meet its measured axis coordinate.")
+                key = (layer, *sorted((p1, p2)))
+                if key not in self.dimension_witnesses:
+                    self.model.add_line(p1,p2,dxfattribs=attrib(layer))
+                    self.dimension_witnesses.add(key)
         builder = self.model.add_linear_dim(base=at,p1=a,p2=b,angle=0 if axis=="x" else 90,
-            dimstyle="PLAN-DIM",text=str(text),dxfattribs=attrib("dim" if dimension.get("text") else "estimated"))
+            dimstyle="PLAN-DIM",text=str(text),override=override,dxfattribs=attrib(layer))
+        if "text_at" in dimension:
+            builder.set_location(self.xy(dimension["text_at"]))
         builder.render()
 
     def build(self):
@@ -363,8 +412,9 @@ class Plan:
         doors, self.findings = check_geometry(self.data, wall_shape)
         for rail in self.data.get("rails", []):
             self.path(rail,"glass")
-        for window in self.data.get("windows", []):
-            self.draw_window(window)
+        window_review = {f["window"] for f in self.findings if f["kind"]=="opening-type-conflict"}
+        for i,window in enumerate(self.data.get("windows", []),1):
+            self.draw_window(window,i in window_review)
         for door in doors:
             self.draw_door(door)
         for item in self.data.get("items", []):
@@ -373,7 +423,7 @@ class Plan:
             x,y = point(label["at"])
             centered(self.model,label["text"],self.xy((x,y)),7.5*self.factor)
             if label.get("subtitle"):
-                centered(self.model,label["subtitle"],self.xy((x,y+10)),4.5*self.factor)
+                centered(self.model,label["subtitle"],self.xy(label.get("subtitle_at",(x,y+10))),4.5*self.factor)
         for opening in self.data.get("voids", []):
             polygon = Polygon([point(v) for v in opening["points"]])
             if not polygon.is_valid or polygon.area <= 0:
@@ -391,23 +441,58 @@ class Plan:
         return self.doc
 
 
-def render_preview(doc, path):
+def render_preview(doc, path, geometry_only=False):
     import matplotlib
     matplotlib.use("Agg")
     from matplotlib import pyplot
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
-    from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration
+    from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration, TextPolicy
+    from ezdxf.fonts import fonts
+
+    codepoints = set()
+    for layout in (doc.modelspace(), *doc.blocks):
+        for entity in layout.query("TEXT MTEXT ATTRIB ATTDEF"):
+            value = entity.plain_text() if entity.dxftype() == "MTEXT" else entity.dxf.get("text", "")
+            codepoints.update(ord(ch) for ch in value if ord(ch) > 127)
+    state = "geometry-only" if geometry_only else "full"
+    if codepoints and state == "full":
+        manager = fonts.font_manager
+        candidates = ("simhei.ttf", "msyh.ttc", "simsun.ttc", "NotoSansCJK-Regular.ttc")
+        if not any(manager.has_font(name) for name in candidates):
+            manager.build()
+        state = "geometry-only"
+        for name in candidates:
+            if not manager.has_font(name):
+                continue
+            cmap = manager.get_ttf_font(name).getBestCmap() or {}
+            if codepoints <= cmap.keys():
+                for style in doc.styles:
+                    style.dxf.font = name
+                state = "full"
+                break
 
     fig = pyplot.figure(figsize=(9,10), dpi=180, facecolor="#faf9f5")
     try:
         ax = fig.add_axes([.02,.02,.96,.96])
-        config = Configuration(background_policy=BackgroundPolicy.CUSTOM, custom_bg_color="#faf9f5")
+        config = Configuration(background_policy=BackgroundPolicy.CUSTOM, custom_bg_color="#faf9f5",
+                               text_policy=TextPolicy.IGNORE if state == "geometry-only" else TextPolicy.FILLING)
         Frontend(RenderContext(doc), MatplotlibBackend(ax), config=config).draw_layout(doc.modelspace(), finalize=True)
         ax.set_facecolor("#faf9f5")
         fig.savefig(path,facecolor="#faf9f5",bbox_inches="tight",pad_inches=.16)
     finally:
         pyplot.close(fig)
+    return state
+
+
+def write_preview(dxf, preview, geometry_only=False):
+    with_preview = preview.with_suffix(".pending.png")
+    try:
+        state = render_preview(ezdxf.readfile(dxf), with_preview, geometry_only)
+        with_preview.replace(preview)
+        return state
+    finally:
+        with_preview.unlink(missing_ok=True)
 
 
 def inspect(path):
@@ -424,11 +509,19 @@ def main():
     build = commands.add_parser("build")
     build.add_argument("input",type=Path)
     build.add_argument("output",type=Path)
+    build.add_argument("--no-preview", action="store_true")
+    preview_cmd = commands.add_parser("preview")
+    preview_cmd.add_argument("dxf",type=Path)
+    preview_cmd.add_argument("output",type=Path)
+    preview_cmd.add_argument("--geometry-only", action="store_true")
     read = commands.add_parser("inspect")
     read.add_argument("dxf",type=Path)
     args = parser.parse_args()
     if args.command == "inspect":
         print(json.dumps(inspect(args.dxf),ensure_ascii=True,indent=2))
+        return
+    if args.command == "preview":
+        print(json.dumps({"preview_status": write_preview(args.dxf, args.output, args.geometry_only)}))
         return
     if args.output.suffix.lower() != ".dxf":
         parser.error("Output must use .dxf")
@@ -438,23 +531,32 @@ def main():
     args.output.parent.mkdir(parents=True,exist_ok=True)
     temp = args.output.with_suffix(".pending.dxf")
     preview = args.output.with_name(args.output.stem+"_预览.png")
-    preview_temp = preview.with_suffix(".pending.png")
     try:
         doc.saveas(temp)
         report = inspect(temp)
         if report["audit_errors"]:
             raise RuntimeError(f"DXF audit failed: {report}")
-        render_preview(ezdxf.readfile(temp),preview_temp)
         temp.replace(args.output)
-        preview_temp.replace(preview)
     finally:
         temp.unlink(missing_ok=True)
-        preview_temp.unlink(missing_ok=True)
     report["geometry_findings"] = plan.findings
+    total = len(data.get("reference_checks",[]))
+    failed = sum(f["kind"].startswith("reference-") for f in plan.findings)
+    report["reference_checks"] = {"total":total,"passed":total-failed,"failed":failed}
     report["notes"] = data.get("notes",[])
-    report["preview"] = preview.name
-    args.output.with_name(args.output.stem+"_检查.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-    summary = {"dxf": str(args.output), "preview": str(preview), "audit_errors": report["audit_errors"], "geometry_findings": len(plan.findings)}
+    report_path = args.output.with_name(args.output.stem+"_检查.json")
+    report["preview_status"] = "skipped" if args.no_preview else "pending"
+    report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+    if not args.no_preview:
+        try:
+            report["preview_status"] = write_preview(args.output, preview)
+            report["preview"] = preview.name
+        except Exception as error:
+            report["preview_status"] = "failed"
+            report["preview_error"] = str(error)
+        report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+    summary = {"dxf": str(args.output), "preview": report.get("preview"), "preview_status": report["preview_status"],
+               "audit_errors": report["audit_errors"], "geometry_findings": len(plan.findings)}
     print(json.dumps(summary,ensure_ascii=True))
 
 

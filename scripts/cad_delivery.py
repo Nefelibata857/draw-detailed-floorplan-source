@@ -60,8 +60,11 @@ def scan(console,directory,source,convert=False):
     if convert:
         commands += ["_SAVEAS", "2018", "output.dwg"]
     script.write_text("\n".join(commands)+"\n",encoding="ascii")
+    env = dict(os.environ)
+    if not env.get("TMP","").strip():
+        env["TMP"] = tempfile.gettempdir()
     proc = subprocess.run([str(console),"/i",str(drawing),"/s",str(script),"/l","en-US"],
-                          cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)
     raw = proc.stdout
     codec = "utf-16-le" if raw.startswith(b"\xff\xfe") or b"\x00" in raw[:128] else "mbcs"
@@ -95,7 +98,8 @@ def main():
         if out.suffix.lower() != ".dwg" or out.exists():
             parser.error("请指定一个新的 DWG 输出路径。")
     console = find_console()
-    with tempfile.TemporaryDirectory(prefix="workbuddy-cad-") as temp:
+    # The AutoCAD process can briefly retain a handle after its audit has completed.
+    with tempfile.TemporaryDirectory(prefix="workbuddy-cad-",ignore_cleanup_errors=True) as temp:
         folder = Path(temp)
         result = scan(console,folder,src,convert)
         if convert:

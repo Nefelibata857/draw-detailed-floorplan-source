@@ -1,5 +1,6 @@
 """Check hosted openings and furniture against the actual wall solids."""
 from itertools import combinations
+from reference_checks import check_reference
 from math import atan2, cos, degrees, hypot, pi, sin
 from shapely.affinity import rotate
 from public_geometry import item_shape, rotate_vector, route_point_and_tangent
@@ -107,8 +108,9 @@ def swing_area(door):
 
 
 def fixture_overlap(a,b):
-    return ((a["type"] in {"sink","stove"} and b["type"] in {"cabinet","table"}) or
-            (b["type"] in {"sink","stove"} and a["type"] in {"cabinet","table"}))
+    built_in = {"sink","sink-single","stove"}
+    return ((a["type"] in built_in and b["type"] in {"cabinet","table"}) or
+            (b["type"] in built_in and a["type"] in {"cabinet","table"}))
 
 
 def review_close_diagonal_leaves(doors, findings):
@@ -151,6 +153,35 @@ def review_routes(data, walls, findings):
                                  "message":"这段动线穿过墙体，核对原图路线与实际洞口。"})
 
 
+def review_opening_conflicts(data, fitted, dropped, findings, tolerance):
+    for index,door in enumerate(data.get("doors",[]),1):
+        span = fitted.get(index,door)
+        start,end = span["hinge"],span["closed"]
+        dx,dy = end[0]-start[0],end[1]-start[1]
+        length = hypot(dx,dy)
+        if not length:
+            continue
+        ux,uy = dx/length,dy/length
+        for j,window in enumerate(data.get("windows",[]),1):
+            a,b = [(p[0]-start[0],p[1]-start[1]) for p in (window["a"],window["b"])]
+            width = hypot(b[0]-a[0],b[1]-a[1])
+            if not width or abs(ux*(b[1]-a[1])-uy*(b[0]-a[0])) > .17*width:
+                continue
+            centerline_tolerance = min(8,max(1.25,min(tolerance,window["width"]/2)))
+            if max(abs(ux*y-uy*x) for x,y in (a,b)) > centerline_tolerance:
+                continue
+            lo,hi = sorted(ux*x+uy*y for x,y in (a,b))
+            overlap = min(length,hi)-max(0,lo)
+            if overlap < min(length,width)*.5 or overlap<2:
+                continue
+            findings.append({"kind":"opening-type-conflict","index":index,"window":j,"at":start,
+                "door_drawn":index not in dropped,
+                "overlap_ratio":round(overlap/min(length,width),3),
+                "message":"同一墙轴上门与窗共占洞口，核对原图并保留一种经确认的对象。"})
+            if index in fitted:
+                fitted[index]["_review"]=True
+
+
 def check_geometry(data, wall):
     tolerance = min(7.0, max(1.5, float(data.get("jamb_tolerance", 4))))
     findings = []
@@ -183,8 +214,12 @@ def check_geometry(data, wall):
                 fitted["_review"] = True
         doors.append(fitted)
         numbered.append((i,fitted))
+    fitted_by_index = dict(numbered)
+    dropped = set(range(1,len(data.get("doors",[]))+1))-fitted_by_index.keys()
+    review_opening_conflicts(data,fitted_by_index,dropped,findings,tolerance)
     review_close_diagonal_leaves(numbered,findings)
     review_routes(data,wall,findings)
+    check_reference(data,wall,doors,findings)
     for i,(item,shape) in enumerate(zip(items,shapes)):
         overlap = wall.intersection(shape).area
         if overlap > shape.area*.08:
